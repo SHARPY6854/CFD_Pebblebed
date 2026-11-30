@@ -1,0 +1,84 @@
+# CFD-Post batch script: Extract channel 11..33 time-averaged flow rate at z = 194.85, 166.57, 138.28 mm
+# Across 4 blockage cases (loaded sequentially to minimize memory usage)
+
+! use strict;
+! use warnings;
+
+! my $rho = 1064.4;
+! my @cases = (
+!   ["SST_mirror", "D:/Blockage_3mm/blockage_3mm_kwsst_mirror/full_mirrored_blockage.cdat"],
+!   ["SST_orig",   "D:/Blockage_3mm/blockage_3mm_kwsst/Blockage_after0.5.gz-4-01400.cdat"],
+!   ["RSM_2nd",    "D:/Blockage_3mm/blockage_3mm_RSM_bounded2nd/blockage_rsm_3mm_final.cdat"],
+!   ["RKE_EWT",    "D:/Blockage_3mm/blockage_3mm_kepsilon_realizable_ewt/Final_Kepsilon_EWT.cdat"]
+! );
+! my @z_list = (194.85, 166.57, 138.28);
+
+! sub channel_mask_1 {
+!   my ($ch) = @_;
+!   my $iy = int($ch / 10);
+!   my $ix = $ch % 10;
+!   my $y_cond = ($iy == 1) ? "y < 0.02 [m]" : ($iy == 2) ? "y >= 0.02 [m]" : "y > 0.04 [m]";
+!   my $x_cond = ($ix == 1) ? "x < 0.02 [m]" : ($ix == 2) ? "x >= 0.02 [m]" : "x > 0.04 [m]";
+!   my $inner = "if($x_cond, " . ($ix == 2 ? "if(x <= 0.04 [m], 1, 0)" : "1") . ", 0)";
+!   if ($iy == 2) {
+!     return "if(y >= 0.02 [m], if(y <= 0.04 [m], $inner, 0), 0)";
+!   }
+!   return "if($y_cond, $inner, 0)";
+! }
+
+! sub channel_mask_w {
+!   my ($ch) = @_;
+!   my $iy = int($ch / 10);
+!   my $ix = $ch % 10;
+!   my $y_cond = ($iy == 1) ? "y < 0.02 [m]" : ($iy == 2) ? "y >= 0.02 [m]" : "y > 0.04 [m]";
+!   my $x_cond = ($ix == 1) ? "x < 0.02 [m]" : ($ix == 2) ? "x >= 0.02 [m]" : "x > 0.04 [m]";
+!   my $w_var = "Velocity W.Trnavg";
+!   my $z_val = "0 [m s^-1]";
+!   my $inner = "if($x_cond, " . ($ix == 2 ? "if(x <= 0.04 [m], $w_var, $z_val)" : "$w_var") . ", $z_val)";
+!   if ($iy == 2) {
+!     return "if(y >= 0.02 [m], if(y <= 0.04 [m], $inner, $z_val), $z_val)";
+!   }
+!   return "if($y_cond, $inner, $z_val)";
+! }
+
+! my $out_csv = "channel_massflow_4cases.csv";
+! open(my $fh, ">", $out_csv) or die "Cannot open $out_csv: $!";
+! print $fh "Case,Z_mm,Channel,Area_m2,VolFlow_m3s,MassFlow_Down_kgs,W_mean_ms\n";
+
+! my @channels = (11, 12, 13, 21, 22, 23, 31, 32, 33);
+
+DATA READER:
+  Append Results = false
+END
+
+! foreach my $c (@cases) {
+!   my ($cname, $cpath) = @$c;
+!   print "Loading $cname ($cpath)...\n";
+>load filename=$cpath
+
+!   foreach my $z (@z_list) {
+!     print "  Evaluating Z = $z mm...\n";
+PLANE:EvalPlane
+  Domain List = /DOMAIN GROUP:All Domains
+  Option = XY Plane
+  Plane Bound = None
+  Plane Type = Slice
+  X = 0.0 [m]
+  Y = 0.0 [m]
+  Z = $z [mm]
+END
+
+!     foreach my $ch (@channels) {
+!       my $m1 = channel_mask_1($ch);
+!       my $mw = channel_mask_w($ch);
+!       my $area = getExprVal("areaInt($m1)\@EvalPlane");
+!       my $q    = getExprVal("areaInt($mw)\@EvalPlane");
+!       my $mdot_down = -$q * $rho;
+!       my $w_mean = ($area > 0) ? ($q / $area) : 0;
+!       print $fh sprintf("%s,%.2f,%d,%.8e,%.8e,%.8e,%.6f\n", $cname, $z, $ch, $area, $q, $mdot_down, $w_mean);
+!     }
+!   }
+! }
+
+! close($fh);
+! print "Done! Saved to $out_csv\n";
